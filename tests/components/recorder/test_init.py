@@ -165,6 +165,7 @@ async def test_shutdown_before_startup_finishes(
     instance = get_instance(hass)
 
     session = await instance.async_add_executor_job(instance.get_session)
+    engine = instance.engine
 
     with patch.object(instance, "engine"):
         hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
@@ -180,8 +181,9 @@ async def test_shutdown_before_startup_finishes(
     assert run_info.start is not None
     assert run_info.end is not None
     # We patched out engine to prevent the close from happening
-    # so we need to manually close the session
+    # so we need to manually close the session and dispose the engine
     session.close()
+    engine.dispose()
     await hass.async_add_executor_job(instance._shutdown)
 
 

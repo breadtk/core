@@ -33,6 +33,7 @@ async def test_recorder_pool(
         "sqlite://",
         poolclass=RecorderPool,
         recorder_and_worker_thread_ids=recorder_and_worker_thread_ids,
+        connect_args={"check_same_thread": False},
     )
     get_session = sessionmaker(bind=engine)
     shutdown = False
@@ -93,3 +94,6 @@ async def test_recorder_pool(
     new_thread.join()
     assert "accesses the database without the database executor" not in caplog.text
     assert connections[6] != connections[7]
+
+    recorder_and_worker_thread_ids.add(threading.get_ident())
+    engine.dispose()

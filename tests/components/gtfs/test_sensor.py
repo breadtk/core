@@ -9,12 +9,14 @@ from freezegun.api import FrozenDateTimeFactory
 import pygtfs
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed
+from sqlalchemy.engine import Engine
 from syrupy.assertion import SnapshotAssertion
 
 from homeassistant.components.gtfs import sensor as gtfs_sensor
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_platform
 from homeassistant.setup import async_setup_component
 
 from . import setup_yaml_sensor
@@ -244,6 +246,56 @@ async def test_update_releases_connections(
         assert pool.checkedout() == checked_out
     finally:
         gc.enable()
+
+
+@pytest.mark.freeze_time("2026-10-19 07:30:00-04:00")
+@pytest.mark.usefixtures("feed_file")
+async def test_schedule_closed(hass: HomeAssistant) -> None:
+    """Test the schedule is released when Home Assistant stops."""
+    disposed: list[Engine] = []
+    original_dispose = Engine.dispose
+
+    def dispose(self: Engine, *args: Any, **kwargs: Any) -> None:
+        disposed.append(self)
+        original_dispose(self, *args, **kwargs)
+
+    with (
+        patch.object(
+            gtfs_sensor, "get_next_departure", wraps=gtfs_sensor.get_next_departure
+        ) as get_next_departure,
+        patch.object(Engine, "dispose", dispose),
+    ):
+        await setup_yaml_sensor(hass, **DAY_ROUTE)
+        schedule = get_next_departure.call_args.args[0]
+        pool = schedule.engine.pool
+        assert not disposed
+
+        await hass.async_stop()
+
+    assert disposed == [schedule.engine]
+    assert pool.checkedout() == 0
+    assert pool.checkedin() == 0
+
+
+@pytest.mark.freeze_time("2026-10-19 07:30:00-04:00")
+@pytest.mark.usefixtures("feed_file")
+async def test_no_update_after_schedule_closed(hass: HomeAssistant) -> None:
+    """Test an update after the schedule is closed does not query the database."""
+    with patch.object(
+        gtfs_sensor, "get_next_departure", wraps=gtfs_sensor.get_next_departure
+    ) as get_next_departure:
+        await setup_yaml_sensor(hass, **DAY_ROUTE)
+        schedule = get_next_departure.call_args.args[0]
+        (platform,) = entity_platform.async_get_platforms(hass, "gtfs")
+        entity = platform.entities[DAY_ENTITY_ID]
+        await hass.async_stop()
+        call_count = get_next_departure.call_count
+
+        entity.update()
+
+    assert get_next_departure.call_count == call_count
+    assert schedule.engine.pool.checkedout() == 0
+    assert schedule.engine.pool.checkedin() == 0
 
 
 async def test_missing_data_file(

@@ -15,8 +15,13 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
 )
-from homeassistant.const import CONF_NAME, CONF_OFFSET, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    CONF_NAME,
+    CONF_OFFSET,
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
@@ -539,6 +544,7 @@ class GTFSDepartureSensor(SensorEntity):
     ) -> None:
         """Initialize the sensor."""
         self._pygtfs = gtfs
+        self._schedule_closed = False
         self.origin = origin
         self.destination = destination
         self._include_tomorrow = include_tomorrow
@@ -560,6 +566,26 @@ class GTFSDepartureSensor(SensorEntity):
 
         self.lock = threading.Lock()
         self.update()
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Close the schedule when Home Assistant stops."""
+        self.async_on_remove(
+            self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, self._async_close_schedule
+            )
+        )
+
+    async def _async_close_schedule(self, event: Event) -> None:
+        """Close the schedule."""
+        await self.hass.async_add_executor_job(self._close_schedule)
+
+    def _close_schedule(self) -> None:
+        """Release the schedule's database connections."""
+        with self.lock:
+            self._schedule_closed = True
+            self._pygtfs.session.close()
+            self._pygtfs.engine.dispose()
 
     @property
     @override
@@ -594,6 +620,8 @@ class GTFSDepartureSensor(SensorEntity):
     def update(self) -> None:
         """Get the latest data from GTFS and update the states."""
         with self.lock:
+            if self._schedule_closed:
+                return
             # Fetch valid stop information once
             if not self._origin:
                 stops = self._pygtfs.stops_by_id(self.origin)
